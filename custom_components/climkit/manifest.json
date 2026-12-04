@@ -1,9 +1,10 @@
 {
   "domain": "climkit",
   "name": "Climkit",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "config_flow": true,
-  "iot_class": "cloud_polling",
+  "integration_type": "hub",
+  "iot_class": "local_polling",
   "codeowners": ["@tobi-coder"],
   "documentation": "https://github.com/tobi-coder/climkit4ha",
   "issue_tracker": "https://github.com/tobi-coder/climkit4ha/issues",

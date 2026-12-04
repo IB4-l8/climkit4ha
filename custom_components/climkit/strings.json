@@ -1,0 +1,67 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mode de connexion Climkit",
+        "description": "Choisissez comment récupérer les données de vos compteurs Climkit. Vous pouvez ajouter plusieurs entrées indépendantes (locale et cloud en parallèle).",
+        "menu_options": {
+          "local": "Passerelle locale sur le réseau (HTTP/JSON)",
+          "cloud": "API Cloud Climkit (Compte & Site ID)"
+        }
+      },
+      "local": {
+        "title": "Passerelle locale Climkit",
+        "description": "Configurez l'accès en lecture seule à votre passerelle Climkit sur le réseau local (exemple d'hôte : ckt-<votre-id>.local ou l'adresse IP locale de la passerelle).",
+        "data": {
+          "host": "Hôte ou adresse IP locale",
+          "port": "Port HTTP",
+          "endpoint_template": "Modèle d'URL de l'endpoint",
+          "scan_interval": "Intervalle d'interrogation (secondes)",
+          "addr_start": "Adresse de bus minimale",
+          "addr_end": "Adresse de bus maximale"
+        },
+        "data_description": {
+          "endpoint_template": "Utilisez {meter_type} et {meter_ad} comme variables dynamiques.",
+          "scan_interval": "Entre 10 et 3600 secondes (défaut : 60 s)."
+        }
+      },
+      "local_meters": {
+        "title": "Sélection des compteurs locaux",
+        "description": "Conformément au principe de minimisation des données (nLPD), aucun compteur n'est sélectionné par défaut. Cochez uniquement les compteurs à intégrer dans Home Assistant.",
+        "data": {
+          "selected_meters": "Compteurs découverts"
+        }
+      },
+      "cloud": {
+        "title": "API Cloud Climkit",
+        "description": "Connectez-vous avec vos identifiants Climkit et l'identifiant du site (Site ID).",
+        "data": {
+          "username": "Nom d'utilisateur / E-mail",
+          "password": "Mot de passe",
+          "site_id": "Identifiant du site (Site ID)",
+          "scan_interval": "Intervalle d'interrogation (secondes)"
+        },
+        "data_description": {
+          "scan_interval": "Entre 60 et 3600 secondes (défaut : 900 s / 15 min)."
+        }
+      },
+      "cloud_meters": {
+        "title": "Sélection des compteurs Cloud",
+        "description": "Conformément au principe de minimisation des données (nLPD), aucun compteur n'est sélectionné par défaut. Cochez uniquement les compteurs à intégrer dans Home Assistant.",
+        "data": {
+          "selected_meters": "Compteurs disponibles"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossible de se connecter ou aucun compteur détecté.",
+      "invalid_auth": "Identifiants invalides ou accès refusé par l'API Climkit.",
+      "no_meter_selected": "Vous devez sélectionner au moins un compteur.",
+      "invalid_range": "L'adresse de début doit être inférieure ou égale à l'adresse de fin.",
+      "invalid_endpoint_template": "Le modèle d'endpoint est invalide (variables attendues : {meter_type} et {meter_ad})."
+    },
+    "abort": {
+      "already_configured": "Cette passerelle ou ce site Climkit est déjà configuré."
+    }
+  }
+}
