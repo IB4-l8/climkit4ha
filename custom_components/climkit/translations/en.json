@@ -1,0 +1,67 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Climkit Connection Mode",
+        "description": "Choose how to retrieve data from your Climkit meters. You can add multiple independent entries (local and cloud in parallel).",
+        "menu_options": {
+          "local": "Local network gateway (HTTP/JSON)",
+          "cloud": "Climkit Cloud API (Account & Site ID)"
+        }
+      },
+      "local": {
+        "title": "Climkit Local Gateway",
+        "description": "Configure read-only access to your Climkit gateway on the local network (example host: ckt-<your-id>.local or your gateway local IP address).",
+        "data": {
+          "host": "Host or local IP address",
+          "port": "HTTP port",
+          "endpoint_template": "Endpoint URL template",
+          "scan_interval": "Polling interval (seconds)",
+          "addr_start": "Minimum bus address",
+          "addr_end": "Maximum bus address"
+        },
+        "data_description": {
+          "endpoint_template": "Use {meter_type} and {meter_ad} as placeholders.",
+          "scan_interval": "Between 10 and 3600 seconds (default: 60 s)."
+        }
+      },
+      "local_meters": {
+        "title": "Local Meter Selection",
+        "description": "In accordance with data minimization principles (nLPD), no meters are selected by default. Select only the meters to import into Home Assistant.",
+        "data": {
+          "selected_meters": "Discovered meters"
+        }
+      },
+      "cloud": {
+        "title": "Climkit Cloud API",
+        "description": "Sign in with your Climkit credentials and Site ID.",
+        "data": {
+          "username": "Username / Email",
+          "password": "Password",
+          "site_id": "Site ID",
+          "scan_interval": "Polling interval (seconds)"
+        },
+        "data_description": {
+          "scan_interval": "Between 60 and 3600 seconds (default: 900 s / 15 min)."
+        }
+      },
+      "cloud_meters": {
+        "title": "Cloud Meter Selection",
+        "description": "In accordance with data minimization principles (nLPD), no meters are selected by default. Select only the meters to import into Home Assistant.",
+        "data": {
+          "selected_meters": "Available meters"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Unable to connect or no meters were discovered.",
+      "invalid_auth": "Invalid credentials or access denied by the Climkit API.",
+      "no_meter_selected": "You must select at least one meter.",
+      "invalid_range": "Start address must be less than or equal to end address.",
+      "invalid_endpoint_template": "Invalid endpoint template (expected placeholders: {meter_type} and {meter_ad})."
+    },
+    "abort": {
+      "already_configured": "This Climkit gateway or site is already configured."
+    }
+  }
+}

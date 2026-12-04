@@ -1,5 +1,5 @@
 {
-    "name": "Climkit",
-    "content_in_root": false,
-    "filename": "manifest.json"
-  }
+  "name": "Climkit (Local & Cloud)",
+  "content_in_root": false,
+  "homeassistant": "2024.9.0"
+}
