@@ -21,7 +21,7 @@
           "addr_end": "Adresse de bus maximale"
         },
         "data_description": {
-          "endpoint_template": "Utilisez {meter_type} et {meter_ad} comme variables dynamiques.",
+          "endpoint_template": "Utilisez {meter_type}, {meter_ad} ou {prim_ad} comme variables dynamiques.",
           "scan_interval": "Entre 10 et 3600 secondes (défaut : 60 s)."
         }
       },
@@ -34,15 +34,23 @@
       },
       "cloud": {
         "title": "API Cloud Climkit",
-        "description": "Connectez-vous avec vos identifiants Climkit et l'identifiant du site (Site ID).",
+        "description": "Utilisez vos identifiants API développeur Climkit (distincts du portail web, à demander à service@climkit.io).",
         "data": {
-          "username": "Nom d'utilisateur / E-mail",
-          "password": "Mot de passe",
-          "site_id": "Identifiant du site (Site ID)",
+          "username": "Nom d'utilisateur API",
+          "password": "Mot de passe API",
+          "site_id": "Identifiant ou référence du site (optionnel)",
           "scan_interval": "Intervalle d'interrogation (secondes)"
         },
         "data_description": {
+          "site_id": "Laissez vide pour lister automatiquement les sites autorisés, ou saisissez un Site ID / site_ref.",
           "scan_interval": "Entre 60 et 3600 secondes (défaut : 900 s / 15 min)."
+        }
+      },
+      "cloud_site": {
+        "title": "Sélection du site Cloud Climkit",
+        "description": "Sélectionnez le site Climkit à intégrer dans Home Assistant.",
+        "data": {
+          "site_id": "Site autorisé"
         }
       },
       "cloud_meters": {
@@ -56,9 +64,12 @@
     "error": {
       "cannot_connect": "Impossible de se connecter ou aucun compteur détecté.",
       "invalid_auth": "Identifiants invalides ou accès refusé par l'API Climkit.",
+      "site_not_found": "Site introuvable ou non autorisé pour ce compte API Climkit.",
+      "no_sites_found": "Aucun site autorisé n'a été trouvé pour ce compte API Climkit.",
+      "rate_limited": "Limite de requêtes de l'API Climkit atteinte (HTTP 429). Réessayez dans quelques instants.",
       "no_meter_selected": "Vous devez sélectionner au moins un compteur.",
       "invalid_range": "L'adresse de début doit être inférieure ou égale à l'adresse de fin.",
-      "invalid_endpoint_template": "Le modèle d'endpoint est invalide (variables attendues : {meter_type} et {meter_ad})."
+      "invalid_endpoint_template": "Le modèle d'endpoint est invalide (variables attendues : {meter_type}, {meter_ad} ou {prim_ad})."
     },
     "abort": {
       "already_configured": "Cette passerelle ou ce site Climkit est déjà configuré."

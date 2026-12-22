@@ -17,8 +17,8 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
+from .api import ClimkitApiError, ClimkitAuthError, ClimkitCloudClient
 from .const import (
-    CLOUD_API_BASE,
     CONF_CONNECTION_MODE,
     CONF_ENDPOINT_TEMPLATE,
     CONF_HOST,
@@ -33,7 +33,6 @@ from .const import (
     DEFAULT_LOCAL_SCAN_INTERVAL,
     DEFAULT_PORT,
     DOMAIN,
-    MODE_CLOUD,
     MODE_LOCAL,
     build_local_meter_url,
 )
@@ -126,6 +125,7 @@ class ClimkitCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         username: str,
         password: str,
         site_id: str,
+        selected_meters: list[str],
         scan_interval: int,
     ) -> None:
         """Initialize the cloud Climkit coordinator."""
@@ -139,79 +139,35 @@ class ClimkitCloudCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.username = username
         self.password = password
         self.site_id = site_id
-        self._session = async_get_clientsession(hass)
+        self.selected_meters = [str(meter_id) for meter_id in selected_meters]
+        self._client = ClimkitCloudClient(
+            async_get_clientsession(hass), username, password
+        )
+        self._site_info_cache: dict[str, Any] = {}
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Authenticate and fetch site and meter data from the Climkit Cloud API."""
+        """Fetch site metadata, site metrics, and selected meter readings."""
         try:
-            async with asyncio.timeout(15):
-                auth_url = f"{CLOUD_API_BASE}/auth"
-                async with self._session.post(
-                    auth_url,
-                    json={"username": self.username, "password": self.password},
-                ) as auth_resp:
-                    if auth_resp.status in (401, 403):
-                        raise ConfigEntryAuthFailed(
-                            "Invalid Climkit Cloud credentials"
-                        )
-                    if auth_resp.status != 200:
-                        raise UpdateFailed(
-                            f"Climkit Cloud auth failed with HTTP {auth_resp.status}"
-                        )
-                    auth_data = await auth_resp.json(content_type=None)
+            data = await self._client.async_fetch_site_snapshot(
+                self.site_id,
+                self.selected_meters,
+                cached_site_info=self._site_info_cache,
+            )
+        except ClimkitAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except ClimkitApiError as err:
+            raise UpdateFailed(str(err)) from err
 
-                token = (
-                    auth_data.get("access_token")
-                    if isinstance(auth_data, dict)
-                    else None
-                )
-                if not token:
-                    raise ConfigEntryAuthFailed(
-                        "Climkit Cloud auth response missing access_token"
-                    )
-
-                headers = {
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/json",
-                }
-
-                site_url = f"{CLOUD_API_BASE}/installation_infos/{self.site_id}"
-                async with self._session.get(site_url, headers=headers) as site_resp:
-                    if site_resp.status in (401, 403):
-                        raise ConfigEntryAuthFailed(
-                            "Unauthorized access to Climkit Cloud site info"
-                        )
-                    if site_resp.status != 200:
-                        raise UpdateFailed(
-                            f"Climkit Cloud site info returned HTTP {site_resp.status}"
-                        )
-                    site_info = await site_resp.json(content_type=None)
-
-                meters_url = f"{CLOUD_API_BASE}/meter_info/{self.site_id}"
-                async with self._session.get(meters_url, headers=headers) as meters_resp:
-                    if meters_resp.status in (401, 403):
-                        raise ConfigEntryAuthFailed(
-                            "Unauthorized access to Climkit Cloud meter info"
-                        )
-                    if meters_resp.status != 200:
-                        raise UpdateFailed(
-                            f"Climkit Cloud meter info returned HTTP {meters_resp.status}"
-                        )
-                    meters_data = await meters_resp.json(content_type=None)
-
-                return {
-                    "site": site_info if isinstance(site_info, dict) else {},
-                    "meters": meters_data if isinstance(meters_data, list) else [],
-                }
-        except (ConfigEntryAuthFailed, UpdateFailed):
-            raise
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise UpdateFailed(f"Climkit Cloud API error: {err}") from err
+        site_info = data.get("site")
+        if isinstance(site_info, dict) and site_info:
+            self._site_info_cache = site_info
+        return data
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ClimkitConfigEntry) -> bool:
     """Set up Climkit from a config entry."""
-    mode = entry.data.get(CONF_CONNECTION_MODE, MODE_CLOUD)
+    mode = entry.data.get(CONF_CONNECTION_MODE, "cloud")
+    selected_meters = [str(m) for m in entry.data.get(CONF_SELECTED_METERS, [])]
 
     if mode == MODE_LOCAL:
         host = entry.data[CONF_HOST]
@@ -219,7 +175,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimkitConfigEntry) -> b
         endpoint_template = entry.data.get(
             CONF_ENDPOINT_TEMPLATE, DEFAULT_ENDPOINT_TEMPLATE
         )
-        selected_meters = list(entry.data.get(CONF_SELECTED_METERS, []))
         scan_interval = int(
             entry.data.get(CONF_SCAN_INTERVAL, DEFAULT_LOCAL_SCAN_INTERVAL)
         )
@@ -245,6 +200,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ClimkitConfigEntry) -> b
             username=username,
             password=password,
             site_id=site_id,
+            selected_meters=selected_meters,
             scan_interval=scan_interval,
         )
 

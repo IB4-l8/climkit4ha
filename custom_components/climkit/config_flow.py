@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
-import aiohttp
 import voluptuous as vol
 
 from homeassistant import config_entries
@@ -20,8 +18,16 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
+from .api import (
+    ClimkitApiError,
+    ClimkitAuthError,
+    ClimkitCannotConnectError,
+    ClimkitCloudClient,
+    ClimkitRateLimitError,
+    ClimkitSiteNotFoundError,
+    discover_local_meters,
+)
 from .const import (
-    CLOUD_API_BASE,
     CONF_ADDR_END,
     CONF_ADDR_START,
     CONF_CONNECTION_MODE,
@@ -41,13 +47,13 @@ from .const import (
     DEFAULT_PORT,
     DOMAIN,
     MAX_SCAN_INTERVAL,
-    METER_TYPES,
     MIN_CLOUD_SCAN_INTERVAL,
     MIN_LOCAL_SCAN_INTERVAL,
     MODE_CLOUD,
     MODE_LOCAL,
-    build_local_meter_url,
-    normalize_host,
+    extract_climkit_id,
+    parse_host_and_port,
+    validate_endpoint_template,
 )
 
 
@@ -61,6 +67,9 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._local_config: dict[str, Any] = {}
         self._local_discovered: list[tuple[str, int, list[str]]] = []
         self._cloud_config: dict[str, Any] = {}
+        self._cloud_client: ClimkitCloudClient | None = None
+        self._cloud_sites: list[dict[str, Any]] = []
+        self._cloud_site_name: str = ""
         self._cloud_discovered: list[dict[str, Any]] = []
 
     async def async_step_user(
@@ -79,8 +88,13 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            host = normalize_host(user_input[CONF_HOST])
-            port = int(user_input[CONF_PORT])
+            explicit_port = int(user_input[CONF_PORT])
+            host, parsed_port = parse_host_and_port(user_input[CONF_HOST], None)
+            if parsed_port is not None and explicit_port == DEFAULT_PORT:
+                port = parsed_port
+            else:
+                port = explicit_port
+
             endpoint_template = user_input[CONF_ENDPOINT_TEMPLATE].strip()
             scan_interval = int(user_input[CONF_SCAN_INTERVAL])
             addr_start = int(user_input[CONF_ADDR_START])
@@ -90,20 +104,16 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "cannot_connect"
             elif addr_start > addr_end:
                 errors["base"] = "invalid_range"
-            else:
-                try:
-                    build_local_meter_url(
-                        host, port, endpoint_template, METER_TYPES[0], addr_start
-                    )
-                except (KeyError, ValueError, IndexError):
-                    errors["base"] = "invalid_endpoint_template"
+            elif not validate_endpoint_template(endpoint_template):
+                errors["base"] = "invalid_endpoint_template"
 
             if not errors:
                 await self.async_set_unique_id(f"climkit_local_{host}_{port}")
                 self._abort_if_unique_id_configured()
 
-                discovered = await self._discover_local_meters(
-                    host, port, endpoint_template, addr_start, addr_end
+                session = async_get_clientsession(self.hass)
+                discovered, effective_template = await discover_local_meters(
+                    session, host, port, endpoint_template, addr_start, addr_end
                 )
                 if not discovered:
                     errors["base"] = "cannot_connect"
@@ -111,7 +121,7 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     self._local_config = {
                         CONF_HOST: host,
                         CONF_PORT: port,
-                        CONF_ENDPOINT_TEMPLATE: endpoint_template,
+                        CONF_ENDPOINT_TEMPLATE: effective_template,
                         CONF_SCAN_INTERVAL: scan_interval,
                         CONF_ADDR_START: addr_start,
                         CONF_ADDR_END: addr_end,
@@ -200,35 +210,63 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_cloud(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle Climkit Cloud API credentials and site selection."""
+        """Handle Climkit Cloud API credentials and optional site ID."""
         errors: dict[str, str] = {}
 
         if user_input is not None:
             username = user_input[CONF_USERNAME].strip()
             password = user_input[CONF_PASSWORD]
-            site_id = user_input[CONF_SITE_ID].strip()
+            site_id = str(user_input.get(CONF_SITE_ID, "")).strip()
             scan_interval = int(user_input[CONF_SCAN_INTERVAL])
 
-            if not username or not site_id:
+            if not username or not password:
                 errors["base"] = "invalid_auth"
             else:
-                await self.async_set_unique_id(f"climkit_cloud_{site_id}")
-                self._abort_if_unique_id_configured()
-
-                meters, error = await self._fetch_cloud_meters(
-                    username, password, site_id
+                client = ClimkitCloudClient(
+                    async_get_clientsession(self.hass), username, password
                 )
-                if error is not None or meters is None:
-                    errors["base"] = error or "cannot_connect"
-                else:
-                    self._cloud_config = {
-                        CONF_USERNAME: username,
-                        CONF_PASSWORD: password,
-                        CONF_SITE_ID: site_id,
-                        CONF_SCAN_INTERVAL: scan_interval,
-                    }
-                    self._cloud_discovered = meters
-                    return await self.async_step_cloud_meters()
+                self._cloud_client = client
+                try:
+                    if not site_id:
+                        installations = await client.async_get_installations()
+                        if not installations:
+                            errors["base"] = "no_sites_found"
+                        else:
+                            self._cloud_config = {
+                                CONF_USERNAME: username,
+                                CONF_PASSWORD: password,
+                                CONF_SCAN_INTERVAL: scan_interval,
+                            }
+                            self._cloud_sites = installations
+                            return await self.async_step_cloud_site()
+                    else:
+                        (
+                            resolved_site_id,
+                            site_info,
+                            meters,
+                        ) = await client.async_resolve_site_and_meters(site_id)
+                        await self.async_set_unique_id(
+                            f"climkit_cloud_{resolved_site_id}"
+                        )
+                        self._abort_if_unique_id_configured()
+
+                        self._cloud_config = {
+                            CONF_USERNAME: username,
+                            CONF_PASSWORD: password,
+                            CONF_SITE_ID: resolved_site_id,
+                            CONF_SCAN_INTERVAL: scan_interval,
+                        }
+                        self._cloud_site_name = str(site_info.get("name") or "").strip()
+                        self._cloud_discovered = meters
+                        return await self.async_step_cloud_meters()
+                except ClimkitAuthError:
+                    errors["base"] = "invalid_auth"
+                except ClimkitSiteNotFoundError:
+                    errors["base"] = "site_not_found"
+                except ClimkitRateLimitError:
+                    errors["base"] = "rate_limited"
+                except (ClimkitCannotConnectError, ClimkitApiError):
+                    errors["base"] = "cannot_connect"
 
         data_schema = vol.Schema(
             {
@@ -236,7 +274,7 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Required(CONF_PASSWORD): TextSelector(
                     TextSelectorConfig(type=TextSelectorType.PASSWORD)
                 ),
-                vol.Required(CONF_SITE_ID): str,
+                vol.Optional(CONF_SITE_ID, default=""): str,
                 vol.Required(
                     CONF_SCAN_INTERVAL, default=DEFAULT_CLOUD_SCAN_INTERVAL
                 ): vol.All(
@@ -252,6 +290,87 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_cloud_site(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Handle selection of an authorized Climkit Cloud site."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            selected_site_id = str(user_input.get(CONF_SITE_ID, "")).strip()
+            if not selected_site_id:
+                errors["base"] = "site_not_found"
+            else:
+                site_name = ""
+                for site in self._cloud_sites:
+                    sid = extract_climkit_id(
+                        site, "id", "_id", "site_id", "site_ref"
+                    )
+                    if sid == selected_site_id:
+                        site_name = str(site.get("name") or "").strip()
+                        break
+
+                await self.async_set_unique_id(f"climkit_cloud_{selected_site_id}")
+                self._abort_if_unique_id_configured()
+
+                client = self._cloud_client or ClimkitCloudClient(
+                    async_get_clientsession(self.hass),
+                    self._cloud_config[CONF_USERNAME],
+                    self._cloud_config[CONF_PASSWORD],
+                )
+                self._cloud_client = client
+
+                try:
+                    meters = await client.async_get_meters(selected_site_id)
+                except ClimkitAuthError:
+                    errors["base"] = "invalid_auth"
+                except ClimkitSiteNotFoundError:
+                    errors["base"] = "site_not_found"
+                except ClimkitRateLimitError:
+                    errors["base"] = "rate_limited"
+                except (ClimkitCannotConnectError, ClimkitApiError):
+                    errors["base"] = "cannot_connect"
+                else:
+                    self._cloud_config[CONF_SITE_ID] = selected_site_id
+                    self._cloud_site_name = site_name
+                    self._cloud_discovered = meters
+                    return await self.async_step_cloud_meters()
+
+        options: list[dict[str, str]] = []
+        for site in self._cloud_sites:
+            sid = extract_climkit_id(site, "id", "_id", "site_id", "site_ref")
+            if sid is None:
+                continue
+            name = str(site.get("name") or "").strip()
+            site_ref = str(site.get("site_ref") or "").strip()
+            if name and site_ref and site_ref != name:
+                label = f"{name} ({site_ref})"
+            elif name:
+                label = name
+            elif site_ref:
+                label = site_ref
+            else:
+                label = sid
+            options.append({"value": sid, "label": label})
+
+        site_schema = vol.Schema(
+            {
+                vol.Required(CONF_SITE_ID): SelectSelector(
+                    SelectSelectorConfig(
+                        options=options,
+                        mode=SelectSelectorMode.DROPDOWN,
+                        multiple=False,
+                    )
+                )
+            }
+        )
+
+        return self.async_show_form(
+            step_id="cloud_site",
+            data_schema=site_schema,
+            errors=errors,
+        )
+
     async def async_step_cloud_meters(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -264,8 +383,9 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "no_meter_selected"
             else:
                 site_id = self._cloud_config[CONF_SITE_ID]
+                title_target = self._cloud_site_name or site_id
                 return self.async_create_entry(
-                    title=f"Climkit Cloud ({site_id})",
+                    title=f"Climkit Cloud ({title_target})",
                     data={
                         CONF_CONNECTION_MODE: MODE_CLOUD,
                         **self._cloud_config,
@@ -273,11 +393,13 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     },
                 )
 
-        options = []
+        options: list[dict[str, str]] = []
         for meter in self._cloud_discovered:
-            if not isinstance(meter, dict) or meter.get("id") is None:
+            if not isinstance(meter, dict):
                 continue
-            meter_id = str(meter["id"])
+            meter_id = extract_climkit_id(meter, "id", "_id", "meter_id")
+            if meter_id is None:
+                continue
             name = meter.get("name") or f"Compteur {meter_id}"
             meter_type = meter.get("type", "unknown")
             options.append({"value": meter_id, "label": f"{name} ({meter_type})"})
@@ -299,87 +421,3 @@ class ClimkitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=meters_schema,
             errors=errors,
         )
-
-    async def _discover_local_meters(
-        self,
-        host: str,
-        port: int,
-        endpoint_template: str,
-        addr_start: int,
-        addr_end: int,
-    ) -> list[tuple[str, int, list[str]]]:
-        """Discover reachable local meters using bounded concurrent GET requests."""
-        session = async_get_clientsession(self.hass)
-        semaphore = asyncio.Semaphore(5)
-
-        async def _probe(
-            meter_type: str, address: int
-        ) -> tuple[str, int, list[str]] | None:
-            url = build_local_meter_url(
-                host, port, endpoint_template, meter_type, address
-            )
-            async with semaphore:
-                try:
-                    async with asyncio.timeout(2):
-                        async with session.get(url) as resp:
-                            if resp.status != 200:
-                                return None
-                            payload = await resp.json(content_type=None)
-                except (aiohttp.ClientError, TimeoutError, ValueError):
-                    return None
-
-            if isinstance(payload, dict) and payload:
-                return (meter_type, address, sorted(str(k) for k in payload))
-            return None
-
-        tasks = [
-            _probe(meter_type, address)
-            for meter_type in METER_TYPES
-            for address in range(addr_start, addr_end + 1)
-        ]
-        results = await asyncio.gather(*tasks)
-        discovered = [item for item in results if item is not None]
-        discovered.sort(key=lambda item: (METER_TYPES.index(item[0]), item[1]))
-        return discovered
-
-    async def _fetch_cloud_meters(
-        self, username: str, password: str, site_id: str
-    ) -> tuple[list[dict[str, Any]] | None, str | None]:
-        """Authenticate against Climkit Cloud API and retrieve site meters."""
-        session = async_get_clientsession(self.hass)
-
-        try:
-            async with asyncio.timeout(15):
-                auth_url = f"{CLOUD_API_BASE}/auth"
-                async with session.post(
-                    auth_url, json={"username": username, "password": password}
-                ) as auth_resp:
-                    if auth_resp.status in (401, 403):
-                        return None, "invalid_auth"
-                    if auth_resp.status != 200:
-                        return None, "cannot_connect"
-                    auth_data = await auth_resp.json(content_type=None)
-
-                token = (
-                    auth_data.get("access_token")
-                    if isinstance(auth_data, dict)
-                    else None
-                )
-                if not token:
-                    return None, "invalid_auth"
-
-                headers = {"Authorization": f"Bearer {token}"}
-                meters_url = f"{CLOUD_API_BASE}/meter_info/{site_id}"
-                async with session.get(meters_url, headers=headers) as meters_resp:
-                    if meters_resp.status in (401, 403):
-                        return None, "invalid_auth"
-                    if meters_resp.status != 200:
-                        return None, "cannot_connect"
-                    meters_data = await meters_resp.json(content_type=None)
-        except (aiohttp.ClientError, TimeoutError, ValueError):
-            return None, "cannot_connect"
-
-        if not isinstance(meters_data, list):
-            return None, "cannot_connect"
-
-        return meters_data, None
