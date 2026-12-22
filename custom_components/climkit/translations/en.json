@@ -21,7 +21,7 @@
           "addr_end": "Maximum bus address"
         },
         "data_description": {
-          "endpoint_template": "Use {meter_type} and {meter_ad} as placeholders.",
+          "endpoint_template": "Use {meter_type}, {meter_ad}, or {prim_ad} as placeholders.",
           "scan_interval": "Between 10 and 3600 seconds (default: 60 s)."
         }
       },
@@ -34,15 +34,23 @@
       },
       "cloud": {
         "title": "Climkit Cloud API",
-        "description": "Sign in with your Climkit credentials and Site ID.",
+        "description": "Sign in with your Climkit Developer API credentials (separate from web portal login; request access via service@climkit.io).",
         "data": {
-          "username": "Username / Email",
-          "password": "Password",
-          "site_id": "Site ID",
+          "username": "API username",
+          "password": "API password",
+          "site_id": "Site ID or reference (optional)",
           "scan_interval": "Polling interval (seconds)"
         },
         "data_description": {
+          "site_id": "Leave blank to list authorized sites automatically, or enter a Site ID / site_ref.",
           "scan_interval": "Between 60 and 3600 seconds (default: 900 s / 15 min)."
+        }
+      },
+      "cloud_site": {
+        "title": "Select Climkit Cloud Site",
+        "description": "Choose the Climkit site to import into Home Assistant.",
+        "data": {
+          "site_id": "Authorized site"
         }
       },
       "cloud_meters": {
@@ -56,9 +64,12 @@
     "error": {
       "cannot_connect": "Unable to connect or no meters were discovered.",
       "invalid_auth": "Invalid credentials or access denied by the Climkit API.",
+      "site_not_found": "Site not found or not authorized for this Climkit API account.",
+      "no_sites_found": "No authorized sites were found for this Climkit API account.",
+      "rate_limited": "Climkit API rate limit reached (HTTP 429). Please retry in a moment.",
       "no_meter_selected": "You must select at least one meter.",
       "invalid_range": "Start address must be less than or equal to end address.",
-      "invalid_endpoint_template": "Invalid endpoint template (expected placeholders: {meter_type} and {meter_ad})."
+      "invalid_endpoint_template": "Invalid endpoint template (expected placeholders: {meter_type}, {meter_ad}, or {prim_ad})."
     },
     "abort": {
       "already_configured": "This Climkit gateway or site is already configured."

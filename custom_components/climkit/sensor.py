@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -24,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ClimkitCloudCoordinator, ClimkitConfigEntry, ClimkitLocalCoordinator
+from .api import _to_float
 from .const import (
     CONF_CONNECTION_MODE,
     CONF_HOST,
@@ -34,6 +33,7 @@ from .const import (
     DOMAIN,
     MODE_CLOUD,
     MODE_LOCAL,
+    extract_climkit_id,
 )
 
 LOCAL_SENSOR_DESCRIPTIONS: dict[str, tuple[SensorEntityDescription, ...]] = {
@@ -146,6 +146,37 @@ CLOUD_SITE_DESCRIPTION = SensorEntityDescription(
     state_class=SensorStateClass.TOTAL_INCREASING,
 )
 
+CLOUD_SITE_EXTRA_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="prod_total",
+        name="Solar Production",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    SensorEntityDescription(
+        key="from_ext",
+        name="Grid Import",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    SensorEntityDescription(
+        key="to_ext",
+        name="Grid Export",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    SensorEntityDescription(
+        key="self",
+        name="Self-Consumption",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+)
+
 CLOUD_METER_DESCRIPTIONS: dict[str, SensorEntityDescription] = {
     "electricity": SensorEntityDescription(
         key="electricity",
@@ -157,6 +188,13 @@ CLOUD_METER_DESCRIPTIONS: dict[str, SensorEntityDescription] = {
     "heating": SensorEntityDescription(
         key="heating",
         name="Heating Consumption",
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+    ),
+    "cooling": SensorEntityDescription(
+        key="cooling",
+        name="Cooling Consumption",
         native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
         device_class=SensorDeviceClass.ENERGY,
         state_class=SensorStateClass.TOTAL_INCREASING,
@@ -181,16 +219,6 @@ CLOUD_METER_FALLBACK_DESCRIPTION = SensorEntityDescription(
     key="reading",
     name="Reading",
 )
-
-
-def _to_float(value: Any) -> float | None:
-    """Safely convert a numeric API value to float."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
 
 
 async def async_setup_entry(
@@ -227,19 +255,40 @@ async def async_setup_entry(
                     )
     elif isinstance(coordinator, ClimkitCloudCoordinator):
         site_id = entry.data[CONF_SITE_ID]
+        site_info = coordinator.data.get("site", {})
+        site_data = coordinator.data.get("site_data", {})
+        site_name = (
+            str(site_info.get("name")).strip()
+            if isinstance(site_info, dict) and site_info.get("name")
+            else f"Climkit Site {site_id}"
+        )
+
         entities.append(
             ClimkitCloudSiteSensor(
                 coordinator=coordinator,
                 site_id=site_id,
+                site_name=site_name,
                 description=CLOUD_SITE_DESCRIPTION,
             )
         )
 
+        if isinstance(site_data, dict):
+            for description in CLOUD_SITE_EXTRA_DESCRIPTIONS:
+                if description.key in site_data:
+                    entities.append(
+                        ClimkitCloudSiteSensor(
+                            coordinator=coordinator,
+                            site_id=site_id,
+                            site_name=site_name,
+                            description=description,
+                        )
+                    )
+
         for meter in coordinator.data.get("meters", []):
-            if not isinstance(meter, dict) or meter.get("id") is None:
+            if not isinstance(meter, dict):
                 continue
-            meter_id = str(meter["id"])
-            if meter_id not in selected_meters:
+            meter_id = extract_climkit_id(meter, "id", "_id", "meter_id")
+            if meter_id is None or meter_id not in selected_meters:
                 continue
 
             meter_type = str(meter.get("type", "unknown"))
@@ -291,9 +340,21 @@ class ClimkitLocalSensor(CoordinatorEntity[ClimkitLocalCoordinator], SensorEntit
         )
 
     @property
+    def available(self) -> bool:
+        """Return False if the gateway reports the meter reading as invalid."""
+        payload = self.coordinator.data.get(self._meter_key)
+        return (
+            super().available
+            and isinstance(payload, dict)
+            and payload.get("valid") is not False
+        )
+
+    @property
     def native_value(self) -> float | None:
         """Return the current numeric sensor value."""
         payload = self.coordinator.data.get(self._meter_key, {})
+        if not isinstance(payload, dict):
+            return None
         return _to_float(payload.get(self.entity_description.key))
 
 
@@ -306,6 +367,7 @@ class ClimkitCloudSiteSensor(CoordinatorEntity[ClimkitCloudCoordinator], SensorE
         self,
         coordinator: ClimkitCloudCoordinator,
         site_id: str,
+        site_name: str,
         description: SensorEntityDescription,
     ) -> None:
         """Initialize the Climkit Cloud site sensor."""
@@ -314,15 +376,25 @@ class ClimkitCloudSiteSensor(CoordinatorEntity[ClimkitCloudCoordinator], SensorE
         self._attr_unique_id = f"climkit_site_{site_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"site_{site_id}")},
-            name=f"Climkit Site {site_id}",
+            name=site_name,
             manufacturer="Climkit",
             model="Cloud Site",
         )
 
     @property
     def native_value(self) -> float | None:
-        """Return the site consumption value."""
-        site_data = self.coordinator.data.get("site", {})
+        """Return the site metric value."""
+        site_data = self.coordinator.data.get("site_data", {})
+        if self.entity_description.key == "total_consumption":
+            if isinstance(site_data, dict):
+                value = _to_float(site_data.get("conso_total"))
+                if value is not None:
+                    return value
+            site_info = self.coordinator.data.get("site", {})
+            if isinstance(site_info, dict):
+                return _to_float(site_info.get("total_consumption"))
+            return None
+
         if not isinstance(site_data, dict):
             return None
         return _to_float(site_data.get(self.entity_description.key))
@@ -359,10 +431,16 @@ class ClimkitCloudMeterSensor(
     @property
     def native_value(self) -> float | None:
         """Return the current meter reading."""
+        meter_readings = self.coordinator.data.get("meter_readings", {})
+        if isinstance(meter_readings, dict) and self._meter_id in meter_readings:
+            value = _to_float(meter_readings[self._meter_id])
+            if value is not None:
+                return value
+
         for meter in self.coordinator.data.get("meters", []):
             if not isinstance(meter, dict):
                 continue
-            if str(meter.get("id")) == self._meter_id:
+            if extract_climkit_id(meter, "id", "_id", "meter_id") == self._meter_id:
                 raw_value = meter.get("last_value")
                 if raw_value is None:
                     raw_value = meter.get("reading")
